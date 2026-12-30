@@ -1,0 +1,3 @@
+-- Shared pairing fingerprint. This value is public.
+local _,addon=...
+addon.pairDigest="ea262312d326ea6ee18cc352c7e43a1aeec454dbb091f71283ba6223386d397f"
