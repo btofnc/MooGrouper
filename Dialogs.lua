@@ -240,10 +240,11 @@ local function createEditor(f)
   f.post:SetShown(not s.original)
   f.basicHint:SetShown(not G.feature("G4") and s.mode==2)
   local linked=s.original and G.s.calendarLinks[s.original.id]
-  local canPublish=G.feature("G4") and s.mode==2 and not G.demo and not linked
+  local other=s.original and s.original.owner~=G.me
+  local canPublish=not other and G.feature("G4") and s.mode==2 and not G.demo and not linked
   f.calendar:SetShown(canPublish)
   f.calendarHint:SetShown(G.feature("G4") and not canPublish)
-  f.calendarHint:SetText(G.demo and L.DEMO_CALENDAR or linked and L.CALENDAR_LINKED
+  f.calendarHint:SetText(other and L.CALENDAR_OWNER or G.demo and L.DEMO_CALENDAR or linked and L.CALENDAR_LINKED
    or L.CALENDAR_SCHEDULE_ONLY)
   f.save.label:SetText(canPublish and s.publish and L.SAVE_DRAFT or L.SAVE)
   local total=0
@@ -272,7 +273,7 @@ local function createEditor(f)
   f:Hide()
   U.select(3,g.id)
   if s.post and not s.original then U.result(G.announce(g)) end
-  if G.feature("G4") and s.mode==2 and s.publish and not G.demo and not G.s.calendarLinks[g.id] then
+  if g.owner==G.me and G.feature("G4") and s.mode==2 and s.publish and not G.demo and not G.s.calendarLinks[g.id] then
    if panels.Announcement and panels.Announcement:IsShown() then
     G.say(L.COPY_FIRST)
    else G.calendarDraft(g) end
@@ -280,6 +281,7 @@ local function createEditor(f)
  end)
 end
 function U.edit(g)
+ if g and (not G.canManage(g) or G.s.groups[g.id]~=g or not G.active(g) or G.locked()) then return G.say(L.USE_OWNER) end
  cover()
  local f=dialog("Edit",L.CREATE,548,createEditor)
  local default=G.feature("C1") and G.s.default
@@ -437,10 +439,10 @@ local function finish(g,rows,stay)
  if why then return G.say(why) end
  if stay then G.say(L.GROUP_CANCELLED..G.dungeons[g.d][1].."  #"..g.code)
  else U.select(5,g.id) end
- if G.feature("G6") and G.s.calendarLinks[g.id] then G.cleanupCalendar(G.s.history[g.id]) end
+ if g.owner==G.me and G.feature("G6") and G.s.calendarLinks[g.id] then G.cleanupCalendar(G.s.history[g.id]) end
 end
 function U.cancelGroup(g,stay)
- if G.locked() or not G.s or not G.active(g) or G.s.groups[g.id]~=g or g.owner~=G.me then
+ if G.locked() or not G.s or not G.active(g) or G.s.groups[g.id]~=g or not G.canManage(g) then
   return G.say(L.ACTIVE_OWNER_ONLY)
  end
  local rev=g.rev
@@ -453,7 +455,7 @@ function U.cancelGroup(g,stay)
  end,true)
 end
 function U.depart(g)
- if g.owner~=G.me or G.live~=g.id or not G.active(g) then return G.say(L.OWNER_START) end
+ if not G.canDepart(g) or G.live~=g.id or not G.active(g) or G.locked() or G.s.groups[g.id]~=g then return G.say(L.OWNER_START) end
  G.updateRoster()
  local rows=G.departureRows(g)
  if G.capacity(g.d)==10 then
@@ -485,7 +487,7 @@ function U.depart(g)
  W.confirm(L.CHECK_ROSTER,message,L.DEPART,function() finish(g,rows) end)
 end
 function U.manage(g)
- if g.owner~=G.me then return G.say(L.LOGIN_OWNER..G.short(g.owner)) end
+ if not G.canManage(g) or G.s.groups[g.id]~=g or not G.active(g) or G.locked() then return G.say(L.LOGIN_OWNER..G.short(g.owner)) end
  if not G.feature("B12") then return U.basicManage(g) end
  return G.runPlus("team", {G,U,cover,dialog,text,button,done,show,S}, g)
 end
@@ -498,9 +500,10 @@ function U.refreshApprovalNote()
  W.place(f.err,f,18,height-76,450,27)
  W.place(f.dismiss,f,237,height-46,102,32)
  W.place(f.apply,f,348,height-46,116,32)
+ W.place(f.decline,f,18,height-46,116,32)
 end
 function U.approve(g,e)
- if not G.active(g) or g.owner~=G.me or G.s.groups[g.id]~=g then return G.say(L.USE_OWNER) end
+ if not G.active(g) or G.locked() or not G.canManage(g) or G.s.groups[g.id]~=g then return G.say(L.USE_OWNER) end
  local sign=g.signs[e.actor]
  if not sign or sign.jobs~=e.jobs or e.name~=sign.name then return G.say(L.REOPEN_SIGNUP) end
  cover()
@@ -522,6 +525,13 @@ function U.approve(g,e)
     for j,b in ipairs(p.choices) do b:highlight(index==j) end
    end)
   end
+  p.decline=button(p,18,206,116,32,L.DECLINE,function()
+   local s=p.state
+   p:Hide()
+   W.confirm(L.DECLINE,"#"..s.g.code.."  "..G.gameName(s.sign.name).."\n"..L.DECLINE_CONFIRM,L.DECLINE,function()
+    U.result(G.accept(s.g,s.e.actor,0,s.sign))
+   end,true)
+  end,"danger")
   p.apply,p.dismiss=action(p,L.ACCEPT,function(s)
    if not s.role then return done(p,L.PICK_OPEN) end
    done(p,G.accept(s.g,s.e.actor,s.role,s.sign))
@@ -538,6 +548,7 @@ function U.approve(g,e)
  end
  show(f,s)
  U.refreshApprovalNote()
+ f.decline:SetShown(e.pending and G.feature("C2") or false)
  f.title:SetText(e.role and L.CHANGE_ROLE or L.REVIEW_SIGNUP)
  f.info:SetText((G.demo and G.short(e.name) or G.gameName(e.name)).."  "..G.levelText(e.name,e.level).."   ·   "..(e.role and L.CURRENTLY..G.roles[e.role] or L.APPLIED_FOR..G.roleText(e.jobs)))
  f.detail:SetText(e.role and (g.review and L.REASSIGN_REVIEW

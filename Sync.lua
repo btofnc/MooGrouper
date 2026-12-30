@@ -207,7 +207,7 @@ function G.startSync()
  queue,queued,lastSync,nextReply,draining={},{},0,0,false
  stats={sent=0,received=0,peers={},versions={},groups=0,requests={},lastManual=0,
   events=0,echoes=0,unknown=0,unknownGroups=0,invalid=0,links={},probes={},answered={},whispers=0,
-  startAt=G.now()+6,pending={},due={},guildSeen={},priority={},partyIDs={},earlyNotes={}}
+  startAt=G.now()+6,pending={},due={},guildSeen={},priority={},partyIDs={},earlyNotes={},earlyGrants={}}
  G.ready=false
  G.request()
  local session=stats
@@ -321,20 +321,39 @@ end
 local function decision(g,actor,a)
  -- Keep the legacy first approval. Later role changes have their own
  -- sequence because a member's signup does not change when reassigned.
- return table.concat({"A",g.id,actor,a.sign,a.role,a.change},"~")
+ return table.concat({"A",g.id,actor,a.sign,a.declined and 0 or a.role,a.change},"~")
+end
+local function attest(g,emit,target)
+ if g.owner~=G.me and G.canManage(g) then G.runPlus("prove",G,g,emit,target) end
 end
 local function share(g,full,target)
+ if g.lastManager==G.me then attest(g,send,target) end
  send(pack(g),target)
+ if g.owner==G.me then G.runPlus("grants",G,g,send,target) end
  sendFinal(g,target)
  if full and not g.closed then
   for _,e in pairs(g.signs) do shareSignup(g,e,target) end
   for actor,a in pairs(g.approvals) do send(decision(g,actor,a),target) end
  end
 end
+-- The roster may not be available at PLAYER_LOGIN. Initialize grants for
+-- existing runs once after Plus access is established in this guild.
+function G.restoreManagement()
+ local ready=G.feature("C2")
+ if not stats or stats.managing==ready then return end
+ stats.managing=ready
+ G.live=nil
+ for id,g in pairs(G.s.groups) do
+  if G.active(g) then
+   if g.live and G.canManage(g) and (not G.live or g.rev>G.s.groups[G.live].rev) then G.live=id end
+   if ready and (g.owner==G.me or g.lastManager==G.me and G.canManage(g)) then share(g,true) end
+  end
+ end
+end
 function G.shareOwn(full,target)
  if not G.s or G.demo then return end
  for _,g in pairs(G.s.groups) do
-  if G.mine(g) and (G.active(g) or (full and g.closed and G.expiry(g)>G.now())) then
+  if G.canManage(g) and (G.active(g) or (full and g.closed and G.expiry(g)>G.now())) then
    share(g,full,target)
   elseif full and G.active(g) then
    for actor,e in pairs(g.signs) do if G.localCharacter(actor) then shareSignup(g,e,target) end end
@@ -346,7 +365,7 @@ end
 function G.announcementSeen(code,sender)
  if G.demo or not G.s or #code>8 then return end
  local g=G.byCode(code)
- if sender==G.me and g and g.owner==G.me then
+ if sender==G.me and g and G.canManage(g) then
   if G.announcementRemaining(g)==0 then g.lastPost=G.now() end
   share(g,true)
   G.refresh()
@@ -379,11 +398,17 @@ local function answer()
 end
 local function nextRev(old) return math.max(G.now(),(old or 0)+1) end
 function G.save(g)
- if not G.s or g.owner~=G.me or (g.id and not G.s.groups[g.id]) then return L.CANNOT_EDIT end
+ if G.locked() or not G.s then return L.CANNOT_EDIT end
  local previous=g.id and G.s.groups[g.id]
+ if g.id then
+  if not previous or g.owner~=previous.owner or g.rev~=previous.rev or not G.canManage(previous) then return L.CANNOT_EDIT end
+  if g.departCount and not G.canDepart(previous) then return L.OWNER_START end
+  g.tickets=previous.tickets
+ elseif g.owner~=G.me then return L.CANNOT_EDIT end
  if not G.feature("B12") and ((previous and (g.extra or 0)~=(previous.extra or 0)) or (not previous and (g.extra or 0)~=0)) then return L.PLUS_ONLY end
  if not g.id and (g.expires or g.pending) and not G.feature("E3") then return L.PLUS_ONLY end
  if g.leader~=G.me and (not previous or g.leader~=previous.leader) and not G.feature("C1") then return L.CREATE_AS_CURRENT end
+ if (not previous or previous.leader~=g.leader) and g.leader~=G.me and not G.s.alts[g.leader] then return L.CHOOSE_CHARACTER end
  if type(g.at)~="number" or g.at<0 or g.at>4102444800.0 then return L.INVALID_TIME end
  -- Gathering, extending and closing an existing group remain possible
  -- after the scheduled time. Only a new time must be in the future.
@@ -393,7 +418,7 @@ function G.save(g)
  local why=G.check(g)
  if why then return why end
  if g.id then
-  if not G.active(G.s.groups[g.id]) and not g.closed then return L.RUN_ENDED end
+  if not G.active(previous) then return L.RUN_ENDED end
  else
   g.created=g.created or G.now()
   G.s.serial=G.s.serial+1
@@ -406,11 +431,16 @@ function G.save(g)
   g.signs,g.approvals,g.extra=g.pending or {},{},0
   g.pending=nil
  end
- g.rev=nextRev(g.rev)
+ local rev=g.rev
+ g.rev=nextRev(rev)
  local wire=pack(g)
- if #wire>245 then return L.SHORTEN_NOTE end
+ if #wire>245 then g.rev=rev;return L.SHORTEN_NOTE end
+ if previous and previous.leader~=g.leader then g.leaderLevel=nil end
+ g.lastManager=G.me
  G.s.groups[g.id]=g
+ attest(g,publish)
  publish(wire)
+ if g.owner==G.me then G.runPlus("grants",G,g,publish) end
  if not g.closed and (not previous or previous.leader~=g.leader) and G.levelFor(g.leader) then G.report(nil,g.leader) end
  if g.closed then
   if G.live==g.id then G.live=nil end
@@ -428,10 +458,11 @@ function G.save(g)
  G.refresh()
 end
 function G.finish(g,rows)
- if G.locked() or not G.s or G.s.groups[g.id]~=g or g.owner~=G.me or not G.active(g) then
+ if G.locked() or not G.s or G.s.groups[g.id]~=g or not G.canManage(g) or not G.active(g) then
   return L.RUN_RECHECK
  end
  if rows then
+  if not G.canDepart(g) then return L.OWNER_START end
   if G.live~=g.id or not g.live then return L.START_FIRST end
   local actual=G.departureRows(g)
   if #actual~=#rows then return L.PARTY_CHANGED end
@@ -483,23 +514,36 @@ function G.submit(g,name,jobs,note)
  G.refresh()
 end
 function G.accept(g,actor,role,expected)
- if G.locked() or not G.s or not G.active(g) or g.owner~=G.me or G.s.groups[g.id]~=g then return L.USE_OWNER end
+ if G.locked() or not G.s or not G.active(g) or not G.canManage(g) or G.s.groups[g.id]~=g then return L.USE_OWNER end
  local e=g.signs[actor]
  if e and e.dc and not G.feature("E4") then return L.PLUS_ONLY end
- if not e or (expected and expected~=e) then return L.REOPEN_SIGNUP end
- if not G.roles[role] or not e.jobs:find(tostring(role),1,true) then return L.USE_APPLIED_ROLE end
- local rows,_,free=G.roster(g)
- for _,row in ipairs(rows) do
-  if row.actor==actor and row.role==role then return L.ALREADY_ROLE..G.roles[role] end
+ if not e or e.jobs=="" or G.declined(g,e) or (expected and expected~=e) then return L.REOPEN_SIGNUP end
+ if role==0 then
+  if not G.feature("C2") then return L.PLUS_ONLY end
+  local prior=g.approvals[actor]
+  if not expected or not (g.review or e.dc) or (prior and prior.sign==e.rev) then return L.REOPEN_SIGNUP end
+ else
+  if not G.roles[role] or not e.jobs:find(tostring(role),1,true) then return L.USE_APPLIED_ROLE end
+  local rows,_,free=G.roster(g)
+  for _,row in ipairs(rows) do
+   if row.actor==actor and row.role==role then return L.ALREADY_ROLE..G.roles[role] end
+  end
+  if free[role]<1 then return G.roles[role]..L.ADJUST_FIRST end
+  if G.busy(e,g) then return L.BUSY_COORDINATE end
  end
- if free[role]<1 then return G.roles[role]..L.ADJUST_FIRST end
- if G.busy(e,g) then return L.BUSY_COORDINATE end
  local old=g.approvals[actor]
- local a={sign=e.rev,role=role}
+ -- Zero is wire-only. Older rosters cannot index a fourth role.
+ local a=role==0 and {sign=e.rev,declined=true} or {sign=e.rev,role=role}
  if old and old.sign==e.rev then a.change=(old.change or 0)+1 end
  g.approvals[actor]=a
+ g.lastManager=G.me
+ attest(g,publish)
  publish(decision(g,actor,a))
  G.refresh()
+end
+local function inOrganizerParty(g)
+ if G.party[g.owner] or G.party[g.leader] then return true end
+ for name in pairs(g.managers or {}) do if G.party[name] then return true end end
 end
 function G.report(target,changedName)
  if not G.s then return end
@@ -508,7 +552,7 @@ function G.report(target,changedName)
  -- organizer must not be marked as busy in a different party.
  if id=="*" then
   for _,g in pairs(G.s.groups) do
-   if g.live and G.active(g) and (G.party[g.owner] or G.party[g.leader]) then
+   if g.live and G.active(g) and inOrganizerParty(g) then
     local e=G.ownEntry(g)
     if e and e.name==G.me then
      if id~="*" then id="*";break end
@@ -521,7 +565,7 @@ function G.report(target,changedName)
  for _,g in pairs(G.s.groups) do
   if G.active(g) then
    local e=G.ownEntry(g)
-   if e or G.mine(g) then
+   if e or G.canManage(g) then
     local actor=e and e.actor or g.owner
     local name=e and e.name or g.leader
     local state={id=id,untilAt=G.now()+95}
@@ -560,7 +604,7 @@ local function changed()
 end
 local function applyNote(g,e,n)
  if e.dc or e.jobs=="" or e.rev~=n.sign or (e.noteRev or 0)>=n.rev then return false end
- if n.sender~=e.actor and e.direct and n.sender~=g.owner then return false end
+ if n.sender~=e.actor and e.direct and not G.isManager(g,n.sender) then return false end
  e.noteRev,e.signupNote=n.rev,n.value~="" and n.value or nil
  return true
 end
@@ -582,7 +626,7 @@ local function receive(t,sender)
     G.presence[e.name]=state
     if level then e.level=level end
    end
-   if level and g.owner==sender and g.leader==t[3] then g.leaderLevel=level end
+   if level and G.isManager(g,sender) and g.leader==t[3] then g.leaderLevel=level end
   end
   return changed()
  end
@@ -592,19 +636,35 @@ local function receive(t,sender)
   return
  end
  local g=G.s.groups[id]
+ if kind=="M" or kind=="V" then
+  if g then G.receiveGrant(g,t,sender)
+  elseif kind=="M" and sender==owner and #t==3 and not G.s.alts[owner] then
+   -- The guild and whisper queues can deliver a grant before its run.
+   local pending=stats.earlyGrants
+   if #pending>=32 then table.remove(pending,1) end
+   pending[#pending+1]=t
+  end
+  return
+ end
+ local trusted=sender==owner or g and G.isManager(g,sender)
  if kind=="G" and #t==13 then
   local rev=number(t[3],tonumber(stamp),now+300)
-  local direct=sender==owner
+  local direct=trusted or false
   if not rev then stats.reject=L.INVALID_REV;return end
   -- A different character may recover a missing group from a guild cache.
   -- Never replace a local owner's copy, or resurrect an archived group.
-  if (G.s.alts[owner] and (g or G.s.history[id] or G.s.clearedHistory[id] or owner==G.me or t[11]=="1"))
-    or (g and (g.closed or rev<=g.rev)) then return end
+  if G.s.alts[owner] and (g or G.s.history[id] or G.s.clearedHistory[id] or owner==G.me or t[11]=="1") then return end
+  if g and direct and not g.direct and rev==g.rev and pack(g)==table.concat(t,"~") then
+   g.direct,g.source=true,nil
+  end
+  if g and (g.closed or rev<=g.rev) then return end
   if not direct and g and g.direct then return end
   local n={owner=owner,id=id,code=code,created=tonumber(stamp),rev=rev,leader=t[4],
    d=tonumber(t[5]),at=number(t[6],0,4102444800.0),cap=t[7],role=tonumber(t[8]),
    extra=number(t[9],0,8760),review=t[10]=="1",closed=t[11]=="1",live=t[12]=="1",
    note=t[13],direct=direct,signs=g and g.signs or {},approvals=g and g.approvals or {}}
+  if g then n.grants,n.managers=g.grants,g.managers end
+  if not direct then n.source=sender end
   if not n.at or not n.extra or G.check(n) or G.expiry(n)<now-86400 then
    stats.reject=L.INVALID_FIELDS;return
   end
@@ -616,6 +676,13 @@ local function receive(t,sender)
   end
   if g and g.leader==n.leader then n.leaderLevel=g.leaderLevel end
   G.s.groups[id]=n
+  for i=#stats.earlyGrants,1,-1 do
+   local grant=stats.earlyGrants[i]
+   if grant[2]==id then
+    G.receiveGrant(n,grant,owner)
+    table.remove(stats.earlyGrants,i)
+   end
+  end
   local own=g and G.ownEntry(g)
   if own then
    if count or (not g.live and n.live and G.active(n)) then
@@ -631,7 +698,7 @@ local function receive(t,sender)
   local i,role=number(t[4],2,g.departCount),number(t[6],1,3)
   local at=number(t[7],g.created,g.rev)
   if not i or not role or not at or not G.validName(t[5]) or tonumber(t[3])~=g.rev
-    or (sender~=owner and (g.direct or g.final[i])) then return end
+    or (not trusted and (g.direct or g.final[i])) then return end
   g.final[i]={name=t[5],role=role}
   g.finishedAt=at
   G.archive(g)
@@ -659,10 +726,10 @@ local function receive(t,sender)
   if not G.validName(actor) or not G.validName(t[6]) or actor==owner or G.s.alts[actor]
     or not rev or not first or first>rev or (old and rev<=old.rev)
     or (t[7]~="" and not G.allowedJobs(g,t[7])) then return end
-  if sender~=actor and old and old.direct and sender~=owner then return end
-  if t[8]=="1" and owner==G.me and not G.feature("E4") then return end
+  if sender~=actor and old and old.direct and not trusted then return end
+  if t[8]=="1" and G.canManage(g) and not G.feature("E4") then return end
   if actor:match("^DC_") and t[8]~="1" then return end
-  if t[8]=="1" and sender~=owner and not actor:match("^DC_") then return end
+  if t[8]=="1" and not trusted and not actor:match("^DC_") then return end
   -- Capture the actual role before the vacancy goes to the next member.
   if old and old.jobs~="" and t[7]=="" then G.queueSignup(g,old,true) end
   g.signs[actor]={actor=actor,rev=rev,first=first,name=t[6],jobs=t[7],dc=t[8]=="1",direct=sender==actor}
@@ -674,16 +741,21 @@ local function receive(t,sender)
     table.remove(stats.earlyNotes,i)
    end
   end
-  if not old or old.jobs=="" then G.queueSignup(g,g.signs[actor]) end
+  if not old or old.jobs=="" or G.declined(g,old) then G.queueSignup(g,g.signs[actor]) end
  elseif G.active(g) and kind=="A" and (#t==5 or #t==6) then
   local sign,role=number(t[4],1,now+300),tonumber(t[5])
   local change=number(t[6] or "0",0,2147483647)
-  if G.mine(g) or not G.validName(t[3]) or not sign or not change or not G.roles[role] then return end
+  if G.s.alts[owner] or (g.direct and not trusted) or not G.validName(t[3]) or not sign or not change then return end
+  if role==0 then
+   if change~=0 then return end
+  elseif not G.roles[role] then return end
   local e=g.signs[t[3]]
-  if e and (sign<e.rev or sign==e.rev and not e.jobs:find(tostring(role),1,true)) then return end
+  if e and (sign<e.rev or sign==e.rev and role~=0 and not e.jobs:find(tostring(role),1,true)) then return end
   local old=g.approvals[t[3]]
-  if old and (sign<old.sign or sign==old.sign and change<=(old.change or 0) or sender~=owner) then return end
-  g.approvals[t[3]]={sign=sign,role=role,change=change>0 and change or nil}
+  if old and (sign<old.sign or sign==old.sign and change<=(old.change or 0) or (not trusted and sender~=g.source)) then return end
+  local notify=role==0 and e and e.rev==sign and G.ownEntry(g)==e
+  g.approvals[t[3]]=role==0 and {sign=sign,declined=true} or {sign=sign,role=role,change=change>0 and change or nil}
+  if notify then G.notice(5,"#"..g.code.."  "..G.short(e.name).."  "..L.DECLINED) end
  else return end
  changed()
 end
@@ -748,7 +820,7 @@ function G.receive(tag,body,channel,raw,senderError)
  if body:sub(1,2)=="H~" and not version then return end
  local probe=probeMessage(body,channel,sender)
  if direct then
-  if not probe and ((stats.links[sender] or 0)<=G.now() or (not version and not body:match("^[GFSANP]~"))) then return end
+  if not probe and ((stats.links[sender] or 0)<=G.now() or (not version and not body:match("^[GFSANPMV]~"))) then return end
   stats.whispers=stats.whispers+1
  elseif probe or body=="?" or version or body:match("^G~") then
   stats.guildSeen[sender]=G.now()
@@ -778,13 +850,14 @@ function G.receive(tag,body,channel,raw,senderError)
   if g and G.now()>=(stats.requests[code] or 0) then
    stats.requests[code]=G.now()+5
    local session=stats
-   C_Timer.After(g.owner==G.me and .05 or .6+math.random(),function()
+   C_Timer.After(G.canManage(g) and .05 or .6+math.random(),function()
     if stats==session and G.s and G.byCode(code)==g then share(g,true) end
    end)
   end
   return
  end
- queued[packetKey(body,direct and sender or nil)]=nil
+ -- Owner grants and proofs only have meaning from their actual sender.
+ if not body:match("^[MV]~") then queued[packetKey(body,direct and sender or nil)]=nil end
  local t={}
  for v in (body.."~"):gmatch("(.-)~") do t[#t+1]=v end
  if t[1]=="G" then

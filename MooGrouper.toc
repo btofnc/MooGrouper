@@ -4,7 +4,7 @@
 ## Author: 哞札特
 ## Notes: Plan guild runs, sign up by role and invite players in WoW Forever. Type /mg to open or /mg demo to preview.
 ## Notes-zhTW: 在《魔獸世界：永恆》預約公會副本、按職責報名並邀請隊員。輸入 /mg 開啟，/mg demo 預覽。
-## Version: 0.7.1
+## Version: 0.7.2
 ## X-Curse-Project-ID: 1918867
 ## IconTexture: Interface\AddOns\MooGrouper\Libs\MooWidgets\Media\grouper.tga
 ## SavedVariables: MooGrouperDB
@@ -16,6 +16,7 @@ Locales/enUS.lua
 Locales/zhTW.lua
 Locales/Init.lua
 Model.lua
+Delegation.lua
 Sync.lua
 Client.lua
 Window.lua

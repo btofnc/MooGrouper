@@ -160,6 +160,7 @@ function G.updateRoster()
  G.members=guild
  if G.UI.refreshCharacters then G.UI.refreshCharacters() end
  G.syncRoster()
+ G.restoreManagement()
  local group=IsInGroup()
  if not readable(group) then return end
  G.grouped=group
@@ -289,9 +290,6 @@ local function identify()
  G.party,G.members,G.invites,G.presence,G.live={},{},{},{},nil
  clock()
  G.clean()
- for id,g in pairs(s.groups) do
-  if g.live and g.owner==me and G.active(g) then G.live=id end
- end
  G.startSync()
  G.updateRoster()
  G.refresh()
@@ -355,7 +353,7 @@ end
 function G.announce(g,direct)
  if direct and not G.feature("E2") then return L.PLUS_ONLY end
  if G.demo then return L.DEMO_NO_POST end
- if G.locked() or not G.s or not G.active(g) or g.owner~=G.me or G.s.groups[g.id]~=g then return L.CANNOT_POST end
+ if G.locked() or not G.s or not G.active(g) or not G.canManage(g) or G.s.groups[g.id]~=g then return L.CANNOT_POST end
  local remaining=G.announcementRemaining(g)
  if remaining>0 then return L.POST_COOLDOWN..remaining..L.SECONDS end
  local restricted=C_ChatInfo and C_ChatInfo.InChatMessagingLockdown
@@ -379,28 +377,36 @@ function G.announce(g,direct)
  return prepareAnnouncement(body)
 end
 function G.gather(g)
- if G.locked() or g.owner~=G.me or not G.active(g) then return L.CANNOT_GATHER end
+ if G.locked() or not G.active(g) or not G.canManage(g) or G.s.groups[g.id]~=g then return L.CANNOT_GATHER end
  if G.live and G.live~=g.id then
   local old=G.s.groups[G.live]
-  if old then old.live=false;G.save(old) end
+  if G.active(old) then
+   old.live=false
+   local why=G.save(old)
+   if why then old.live=true;return why end
+  end
+  G.live=nil
  end
- G.live=g.id
+ local wasLive=g.live
  g.live=true
  local err=G.save(g)
+ if err then g.live=wasLive;return err end
+ G.live=g.id
  G.report()
- return err
+ G.refresh()
 end
 function G.convertRaid(g)
- if G.demo or G.locked() or not G.s or not G.active(g) or G.s.groups[g.id]~=g or g.owner~=G.me
+ if G.demo or G.locked() or not G.s or not G.active(g) or G.s.groups[g.id]~=g or not G.canManage(g)
     or G.live~=g.id or G.capacity(g.d)~=10 then return L.RAID_OWNER_ONLY end
  G.updateRoster()
+ if not G.canManage(g) or G.live~=g.id then return L.RAID_OWNER_ONLY end
  if not G.grouped or G.raid then return L.PARTY_FIRST end
  if not C_PartyInfo or not C_PartyInfo.ConvertToRaid then return L.USE_RAID_MENU end
  local ok,result=pcall(C_PartyInfo.ConvertToRaid)
  if not ok or result==false then return L.CONVERSION_FAILED end
 end
 function G.invite(g,e)
- if not G.active(g) or g.owner~=G.me or G.locked() or G.party[e.name] then return L.CANNOT_INVITE end
+ if not G.active(g) or not G.canManage(g) or G.s.groups[g.id]~=g or G.locked() or G.party[e.name] then return L.CANNOT_INVITE end
  if G.busy(e,g) then return L.IN_OTHER_GROUP end
  if G.live~=g.id then return L.START_FIRST end
  if G.capacity(g.d)==10 then
@@ -410,7 +416,11 @@ function G.invite(g,e)
   if not G.raid and count>=5 then return L.CONVERT_FIRST end
  end
  if G.invites[e.name] and G.invites[e.name]>G.now() then return L.INVITED end
- if not G.demo and (not C_PartyInfo or not C_PartyInfo.InviteUnit or not pcall(C_PartyInfo.InviteUnit,G.gameName(e.name))) then return L.INVITE_FAILED end
+ if not G.demo then
+  if not C_PartyInfo or not C_PartyInfo.InviteUnit then return L.INVITE_FAILED end
+  local ok,result=pcall(C_PartyInfo.InviteUnit,G.gameName(e.name))
+  if not ok or not readable(result) or result==false then return L.INVITE_FAILED end
+ end
  G.invites[e.name]=G.now()+30
  G.refresh()
 end

@@ -1,7 +1,7 @@
 local _, G = ...
 local L=G.L
 -- Identify the Lua actually loaded after /reload. Tests verify the TOC matches.
-G.version="0.7.1"
+G.version="0.7.2"
 -- Local development builds never advertise a release to other clients.
 G.testBuild=false
 G.roles = {L.TANK,L.HEALER,L.DPS}
@@ -117,11 +117,15 @@ end
 function G.expiry(g) return (g.at>0 and g.at or g.created)+7200+3600*g.extra end
 function G.active(g) return g and not g.closed and G.expiry(g)>G.now() end
 function G.mine(g) return G.localCharacter(g.owner) end
+function G.declined(g,e)
+ local a=g.approvals[e.actor]
+ return a and a.sign==e.rev and a.declined==true
+end
 function G.ownEntry(g)
  local own=g.signs[G.me]
- if own and own.jobs~="" and not own.dc then return own end
+ if own and own.jobs~="" and not own.dc and not G.declined(g,own) then return own end
  for actor,e in pairs(g.signs) do
-  if G.localCharacter(actor) and e.jobs~="" and not e.dc then return e end
+  if G.localCharacter(actor) and e.jobs~="" and not e.dc and not G.declined(g,e) then return e end
  end
 end
 function G.roleText(jobs)
@@ -156,7 +160,7 @@ function G.roster(g)
  free[g.role]=free[g.role]-1
  rows[1]={name=g.leader,actor=g.owner,role=g.role,lead=true,level=g.leaderLevel}
  for _,e in pairs(g.signs) do
-  if e.jobs~="" then queue[#queue+1]=e end
+  if e.jobs~="" and not G.declined(g,e) then queue[#queue+1]=e end
  end
  table.sort(queue,function(a,b)
   if a.first~=b.first then return a.first<b.first end
@@ -296,6 +300,9 @@ function G.clean()
     or type(g.signs)~="table" or type(g.approvals)~="table" or type(g.cap)~="string"
     or g.id~=k or not g.code or type(g.rev)~="number" or G.check(g)
   if not invalid then
+   for _,key in ipairs({"tickets","grants","managers"}) do
+    if type(g[key])~="table" then g[key]=nil end
+   end
    for _,e in pairs(g.signs) do
     if type(e)=="table" and (e.noteRev~=nil or e.signupNote~=nil) then
      if type(e.noteRev)~="number" or e.noteRev<1 or e.noteRev>now+300 or e.noteRev~=math.floor(e.noteRev)

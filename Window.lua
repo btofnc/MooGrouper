@@ -241,7 +241,7 @@ local function fillRow(b,g)
  local rows,waiting,free=G.roster(g)
  local size=G.capacity(g.d)
  local host=U.tab==3 and G.mine(g) and not g.finished
- local controls=host and g.owner==G.me
+ local controls=host and G.canManage(g)
  local allow=controls and G.feature("E2")
  if controls and allow and not b.repost then b.repost=U.repostButton(b,420,11,73,U.result) end
  if b.repost then b.repost:bind(controls and allow and g or nil) end
@@ -269,12 +269,14 @@ local function fillRow(b,g)
  local actor=host and g.owner or mine and own.actor
  b.cancel:SetShown(mine and own.actor==G.me or false)
  b.cancelGroup:SetShown(controls or false)
- b.switch:SetShown(actor and actor~=G.me or false)
+ b.switch:SetShown(not controls and actor and actor~=G.me or false)
  if mine or host then
   place(b.size,b,controls and 358 or 421,2,60,24)
   place(b.state,b,controls and 358 or 421,26,60,24)
   if mine then b.tip=b.tip..L.RUN_AS..G.gameName(own.name) end
-  if actor~=G.me then b.tip=b.tip..L.LOGIN_LINE:format(G.gameName(actor)) end
+  if controls and actor~=G.me then
+   b.tip=b.tip..L.MANAGER_LINE:format(G.gameName(actor),G.gameName(G.me))
+  elseif actor~=G.me then b.tip=b.tip..L.LOGIN_LINE:format(G.gameName(actor)) end
  else
   place(b.size,b,421,0,56,53)
   place(b.state,b,478,0,93,53)
@@ -310,7 +312,7 @@ local function member(parent,y)
  b.status=text(b,248,0,140,39,"",13,nil,"RIGHT")
  b.change=button(b,318,6,70,27,L.REASSIGN,function()
   local g=G.s and G.s.groups[U.id]
-  if U.tab~=5 and G.active(g) and g.owner==G.me and b.e and not b.e.lead then U.approve(g,b.e) end
+  if U.tab~=5 and G.active(g) and G.canManage(g) and b.e and not b.e.lead then U.approve(g,b.e) end
  end)
  rect(b,0,38,389,1,S.line)
  b:SetScript("OnClick",function(self)
@@ -343,7 +345,7 @@ local function fillMember(b,g,r,e)
  roleIcon(b.icon,r,e~=nil)
  b.role:SetText(G.roles[r])
  b.invite=false
- local flexible=e and not e.lead and not g.finished and g.owner==G.me and e.jobs and #e.jobs>1 and not G.busy(e,g)
+ local flexible=e and not e.lead and not g.finished and G.canManage(g) and e.jobs and #e.jobs>1 and not G.busy(e,g)
  b.change:SetShown(not not flexible)
  b.status:SetWidth(flexible and 64 or 140)
  b.level:SetText(e and not g.finished and G.levelText(e.name,e.level) or "")
@@ -365,9 +367,9 @@ local function fillMember(b,g,r,e)
  elseif (G.invites[e.name] or 0)>G.now() then set(b.status,L.INVITE_PENDING,gold)
  elseif m.online==false then set(b.status,L.OFFLINE,muted)
  else
-  b.invite=g.owner==G.me and e.name~=G.me
+  b.invite=G.canManage(g) and e.name~=G.me
   local status=(m.online and L.ONLINE or L.UNKNOWN)..(b.invite and L.INVITE_SUFFIX or "")
-  set(b.status,flexible and L.CLICK_INVITE or status,m.online and green or muted)
+  set(b.status,flexible and b.invite and L.CLICK_INVITE or status,m.online and green or muted)
  end
 end
 local function pendingRow(p)
@@ -412,7 +414,7 @@ local function renderReview(g,y,waiting,manage)
   if manage or e.signupNote then
    local entry=e
    local status=G.busy(e,g) and L.BUSY_SUFFIX or ""
-   local action=manage and function() U.approve(g,entry) end or nil
+   local action=manage and G.canManage(g) and function() U.approve(g,entry) end or nil
    add((e.dc and L.DC_PENDING or e.pending and L.PENDING or L.WAITLIST).."    "..G.short(e.name).."  "..G.levelText(e.name,e.level).."    "..G.roleText(e.jobs)..status,action,entry)
   end
  end
@@ -550,13 +552,20 @@ function G.draw()
  end
  local mine=G.mine(g)
  U.untilText:SetText(G.format(G.expiry(g))..L.DEADLINE)
- local calendar=mine and not g.live and G.calendarStatus(g)
+ local controls=mine and G.canManage(g)
+ local calendar=g.owner==G.me and not g.live and G.calendarStatus(g)
+ if mine and not controls then calendar=L.LOGIN_OWNER..G.short(g.owner)
+ elseif controls and G.live==g.id and not G.canDepart(g) then calendar=L.DEPART_AS:format(G.short(g.leader)) end
  U.hint:SetText(calendar or mine and L.INVITE_TIP or g.review and L.APPROVAL_RULE or L.ORDER_RULE)
- if size==10 and G.live==g.id and g.owner==G.me and G.grouped and not G.raid and not G.demo then
+ if size==10 and G.live==g.id and controls and G.grouped and not G.raid and not G.demo then
   U.hint:Hide();U.convert:Show()
  end
- local key=mine and (U.tab~=3 and "details" or G.live==g.id and "live" or "start") or G.ownEntry(g) and "signed" or #rows==size and "wait" or "join"
- for k,b in pairs(U.actions) do b:SetShown(k==key or k=="manage" and mine and U.tab==3) end
+ local key
+ if not mine then key=G.ownEntry(g) and "signed" or #rows==size and "wait" or "join"
+ elseif U.tab~=3 then key="details"
+ elseif controls and G.live~=g.id then key="start"
+ elseif controls and G.canDepart(g) then key="live" end
+ for k,b in pairs(U.actions) do b:SetShown(k==key or k=="manage" and controls and U.tab==3 or false) end
 end
 function U.select(tab,id)
  if tab==5 and G.s then G.clean() end
@@ -588,7 +597,7 @@ local function confirmClearHistory()
  end,true)
 end
 function U.start(g,after)
- if G.locked() or not G.active(g) or g.owner~=G.me then return G.say(L.USE_ORGANIZER) end
+ if G.locked() or not G.active(g) or not G.canManage(g) or G.s.groups[g.id]~=g then return G.say(L.USE_ORGANIZER) end
  local function run()
   if G.s.groups[g.id]~=g then return end
   local msg=G.gather(g)
