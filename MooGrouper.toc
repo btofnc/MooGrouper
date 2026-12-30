@@ -1,0 +1,29 @@
+## Interface: 16001
+## Title: MooGrouper |cffedc688Guild Groups|r
+## Title-zhTW: MooGrouper |cffedc688公會副本組隊|r
+## Author: 哞札特
+## Notes: Forever guild dungeon groups, signups and invites. /mg to open, /mg demo to preview.
+## Notes-zhTW: Forever 五人副本與黑上十人團招募、報名與邀請。/mg 開啟，/mg demo 預覽
+## Version: 0.7.0
+## IconTexture: Interface\AddOns\MooGrouper\Libs\MooWidgets\Media\grouper.tga
+## SavedVariables: MooGrouperDB
+
+Libs/MooWidgets/Midnight.lua
+Libs/MooWidgets/Widgets.lua
+Libs/MooWidgets/Picker.lua
+Locales/enUS.lua
+Locales/zhTW.lua
+Locales/Init.lua
+Model.lua
+Sync.lua
+Client.lua
+Window.lua
+Locks.lua
+DungeonPicker.lua
+Panels.lua
+Dialogs.lua
+Preview.lua
+Pair.lua
+PlusBridge.lua
+Edition.lua
+Notifications.lua
