@@ -121,19 +121,19 @@ local function noteText(body,value,width)
  end
  return best
 end
-function U.noteBlock(parent,x,y,width)
+function U.noteBlock(parent,x,y,width,title,icon)
  local box=place(CreateFrame("Frame",nil,parent),parent,x,y,width,76)
  rect(box,0,0,width,76,S.normal)
  rect(box,0,0,4,76,gold,"ARTWORK")
- image(box,14,8,15,15,"flag"):SetVertexColor(unpack(gold))
- text(box,34,4,width-46,23,L.NOTE,14,gold)
+ image(box,14,8,15,15,icon or "flag"):SetVertexColor(unpack(gold))
+ box.title=text(box,34,4,width-46,23,title or L.NOTE,14,gold)
  box.body=text(box,14,27,width-26,43,"",16,{1,.97,.88})
  box.body:SetWordWrap(true)
  box.body:SetNonSpaceWrap(true)
  box:EnableMouse(true)
  box:SetScript("OnEnter",function(self)
   GameTooltip:SetOwner(self,"ANCHOR_LEFT")
-  GameTooltip:SetText(L.NOTE,unpack(gold))
+  GameTooltip:SetText(self.title:GetText(),unpack(gold))
   GameTooltip:AddLine(self.rawNote,1,1,1,true)
   GameTooltip:Show()
  end)
@@ -289,11 +289,22 @@ local function fillRow(b,g)
  elseif n==1 then set(b.state,L.NEED_ROLE:format(G.roles[missing]),roleColor[missing])
  else set(b.state,L.RECRUITING,green) end
 end
+local function noteIcon(parent,x,y)
+ local icon=image(parent,x,y,15,15,"book")
+ icon:SetVertexColor(unpack(gold))
+ return icon
+end
+local function addSignupNote(note)
+ if not note then return end
+ GameTooltip:AddLine(L.SIGNUP_NOTE,unpack(gold))
+ GameTooltip:AddLine(note,1,1,1,true)
+end
 local function member(parent,y)
  local b=place(CreateFrame("Button",nil,parent),parent,16,y,390,39)
  b.icon=image(b,0,10,18,18)
  b.role=text(b,24,0,43,39,"",13,muted)
  b.name=text(b,74,0,86,39)
+ b.noteIcon=noteIcon(b,143,12)
  b.level=text(b,161,0,36,39,"",12,gold)
  b.class=text(b,199,0,48,39,"",12,muted)
  b.status=text(b,248,0,140,39,"",13,nil,"RIGHT")
@@ -317,6 +328,7 @@ local function member(parent,y)
   if not self.e then return end
   GameTooltip:SetOwner(self,"ANCHOR_LEFT")
   GameTooltip:SetText(G.gameName(self.e.name).."  "..(self.level:GetText() or ""))
+  addSignupNote(self.e.signupNote)
   if self.invite then GameTooltip:AddLine(L.INVITE_HINT) end
   GameTooltip:Show()
  end)
@@ -325,6 +337,9 @@ local function member(parent,y)
 end
 local function fillMember(b,g,r,e)
  b.e=e
+ local noted=e~=nil and e.signupNote~=nil
+ b.noteIcon:SetShown(noted)
+ b.name:SetWidth(noted and 67 or 86)
  roleIcon(b.icon,r,e~=nil)
  b.role:SetText(G.roles[r])
  b.invite=false
@@ -358,31 +373,47 @@ end
 local function pendingRow(p)
  local b=CreateFrame("Frame",nil,p)
  b.info=text(b,7,0,468,33)
+ b.noteIcon=noteIcon(b,7,9)
+ b:SetScript("OnEnter",function(self)
+  if not self.note then return end
+  GameTooltip:SetOwner(self,"ANCHOR_RIGHT")
+  GameTooltip:SetText(G.gameName(self.nameText))
+  addSignupNote(self.note)
+  GameTooltip:Show()
+ end)
+ b:SetScript("OnLeave",function() GameTooltip:Hide() end)
  b.accept=button(b,480,4,86,25,L.VIEW,function() b.action() end)
  return b
 end
-local function renderReview(g,y)
+local function renderReview(g,y,waiting,manage)
  local n=0
- local function add(info,action)
+ local function add(info,action,entry)
   n=n+1
   local b=U.review[n] or pendingRow(U.page.content)
   U.review[n]=b
-  b.action=action;b.info:SetText(info)
+  b.action=action
+  b.accept:SetShown(action~=nil)
+  b.note,b.nameText=entry and entry.signupNote,entry and entry.name
+  b.noteIcon:SetShown(b.note~=nil)
+  b:EnableMouse(b.note~=nil)
+  local x=b.note and 29 or 7
+  place(b.info,b,x,0,(manage and 475 or 568)-x,33)
+  b.info:SetText(info)
   place(b,U.page.content,0,y,578,34):Show()
   y=y+34
  end
- for code,req in pairs(G.feature("E3") and G.s.inbox or {}) do
+ for code,req in pairs(manage and G.feature("E3") and G.s.inbox or {}) do
   if req.leader==G.me and req.expires>G.now() then
    local request=req
    add(L.DC_RUN..code.."  "..G.dungeons[req.d][1],function() U.claim(request) end)
   end
  end
- if g then
-  local _,waiting=G.roster(g)
-  for _,e in ipairs(waiting) do
+ for _,e in ipairs(waiting) do
+  if manage or e.signupNote then
    local entry=e
    local status=G.busy(e,g) and L.BUSY_SUFFIX or ""
-   add((e.dc and L.DC_PENDING or e.pending and L.PENDING or L.WAITLIST).."    "..G.short(e.name).."  "..G.levelText(e.name,e.level).."    "..G.roleText(e.jobs)..status,function() U.approve(g,entry) end)
+   local action=manage and function() U.approve(g,entry) end or nil
+   add((e.dc and L.DC_PENDING or e.pending and L.PENDING or L.WAITLIST).."    "..G.short(e.name).."  "..G.levelText(e.name,e.level).."    "..G.roleText(e.jobs)..status,action,entry)
   end
  end
  if n==0 then place(U.noPending,U.page.content,10,y,550,30):Show();y=y+32 end
@@ -398,6 +429,7 @@ function G.draw()
  end
  local history=U.tab==5
  drawVersions()
+ U.refreshApprovalNote()
  local advanced=G.feature("G2")
  local filters=not history or advanced
  U.search:SetShown(filters);U.searchIcon:SetShown(filters);U.whenFilter:SetShown(filters)
@@ -439,10 +471,15 @@ function G.draw()
   fillRow(b,v);y=y+55
  end
  if not g then heading(history and L.NO_HISTORY or L.NO_GROUPS,muted) end
- if U.tab==3 then
+ local rows,waiting,free
+ if g then rows,waiting,free=G.roster(g) end
+ local manage=U.tab==3
+ local noted=false
+ for _,e in ipairs(waiting or {}) do if e.signupNote then noted=true;break end end
+ if manage or noted then
   y=y+12
-  heading(L.APPLICANTS..(g and "    #"..g.code.."  "..G.dungeons[g.d][1] or ""),gold)
-  y=renderReview(g,y)
+  heading((manage and L.APPLICANTS or L.WAITING_NOTES)..(g and "    #"..g.code.."  "..G.dungeons[g.d][1] or ""),gold)
+  y=renderReview(g,y,waiting or {},manage)
  end
  U.page:SetContentHeight(y+8)
  U.info:SetText(G.demo and L.DEMO_BANNER or
@@ -469,7 +506,6 @@ function G.draw()
   place(U.by,U.panel,18,height-39,401,26)
   U.noNote:SetShown(not hasNote)
  end
- local rows,waiting,free=G.roster(g)
  U.cleanup:Hide()
  U.lockCleanup:Hide()
  if U.rosterID~=g.id or size==5 or (history and #rows<=5) then U.rosterPage=1 end

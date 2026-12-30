@@ -33,6 +33,9 @@ function G.preview()
   for i,v in ipairs(slots) do
    local actor=char(v[3] or v[1])
    g.signs[actor]={actor=actor,name=char(v[1]),first=now+i,jobs=tostring(v[2]),rev=now}
+   if d==38 and i==1 then
+    g.signs[actor].signupNote,g.signs[actor].noteRev=L.DEMO_SIGNUP_NOTE,now
+   end
    if g.review and i<=3 then g.approvals[actor]={role=v[2],sign=now} end
   end
   G.s.groups[g.id]=g

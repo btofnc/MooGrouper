@@ -207,7 +207,7 @@ function G.startSync()
  queue,queued,lastSync,nextReply,draining={},{},0,0,false
  stats={sent=0,received=0,peers={},versions={},groups=0,requests={},lastManual=0,
   events=0,echoes=0,unknown=0,unknownGroups=0,invalid=0,links={},probes={},answered={},whispers=0,
-  startAt=G.now()+6,pending={},due={},guildSeen={},priority={},partyIDs={}}
+  startAt=G.now()+6,pending={},due={},guildSeen={},priority={},partyIDs={},earlyNotes={}}
  G.ready=false
  G.request()
  local session=stats
@@ -306,6 +306,18 @@ end
 local function signPacket(g,e)
  return table.concat({"S",g.id,e.actor,e.rev,e.first,e.name,e.jobs,e.dc and 1 or 0},"~")
 end
+-- Keep the eight-field S packet intact for older clients. N belongs to
+-- exactly one signup revision; an empty note with a revision is a clear.
+local function notePacket(g,e)
+ if e.noteRev then
+  return table.concat({"N",g.id,e.actor,e.rev,e.noteRev,e.signupNote or ""},"~")
+ end
+end
+local function shareSignup(g,e,target)
+ send(signPacket(g,e),target)
+ local note=notePacket(g,e)
+ if note then send(note,target) end
+end
 local function decision(g,actor,a)
  -- Keep the legacy first approval. Later role changes have their own
  -- sequence because a member's signup does not change when reassigned.
@@ -315,7 +327,7 @@ local function share(g,full,target)
  send(pack(g),target)
  sendFinal(g,target)
  if full and not g.closed then
-  for _,e in pairs(g.signs) do send(signPacket(g,e),target) end
+  for _,e in pairs(g.signs) do shareSignup(g,e,target) end
   for actor,a in pairs(g.approvals) do send(decision(g,actor,a),target) end
  end
 end
@@ -325,7 +337,7 @@ function G.shareOwn(full,target)
   if G.mine(g) and (G.active(g) or (full and g.closed and G.expiry(g)>G.now())) then
    share(g,full,target)
   elseif full and G.active(g) then
-   for actor,e in pairs(g.signs) do if G.localCharacter(actor) then send(signPacket(g,e),target) end end
+   for actor,e in pairs(g.signs) do if G.localCharacter(actor) then shareSignup(g,e,target) end end
   end
  end
 end
@@ -435,20 +447,39 @@ function G.finish(g,rows)
  if why then return why end
  G.report()
 end
-function G.submit(g,name,jobs)
+function G.submit(g,name,jobs,note)
  local old=G.ownEntry(g)
  if not G.active(g) or G.mine(g) or G.s.groups[g.id]~=g then return L.CANNOT_JOIN end
  if old and old.actor~=G.me then return L.LOGIN_APPLICANT:format(G.short(old.actor)) end
  if not G.s.alts[name] or (jobs~="" and not G.validJobs(jobs)) then return L.ROLE_AND_CHAR end
  if jobs~="" and not G.allowedJobs(g,jobs) then return L.ONE_ONLY end
  if jobs~="" and name~=G.me and not G.feature("C3") then return L.JOIN_AS_CURRENT end
+ if jobs=="" then note=nil end
+ if note~=nil and not G.validSignupNote(note) then return L.SIGNUP_NOTE_LIMIT:format(G.signupNoteLimit) end
+ if note and not note:find("%S") then note=nil end
  local existing=g.signs[G.me]
- local rev=nextRev(existing and existing.rev)
+ -- Approvals and notifications refer to rev. Editing just the note must
+ -- leave that identity and the original queue position unchanged.
+ local same=old and old.name==name and old.jobs==jobs
+ if same and old.signupNote==note then return end
+ local rev=same and old.rev or nextRev(existing and existing.rev)
  local e={actor=G.me,name=name,jobs=jobs,rev=rev,first=old and old.first or rev}
- if #signPacket(g,e)>245 then return L.CHAR_LONG end
- g.signs[G.me]=e
- publish(signPacket(g,e))
- G.report(nil,name)
+ if note or same then
+  e.signupNote=note
+  e.noteRev=nextRev(same and old.noteRev)
+ end
+ local signup=signPacket(g,e)
+ if #signup>245 then return L.CHAR_LONG end
+ local wire=notePacket(g,e)
+ if wire and #wire>245 then return L.SHORTEN_SIGNUP_NOTE end
+ if same then
+  old.noteRev,old.signupNote=e.noteRev,note
+ else
+  g.signs[G.me]=e
+  publish(signup)
+  G.report(nil,name)
+ end
+ if wire then publish(wire) end
  G.refresh()
 end
 function G.accept(g,actor,role,expected)
@@ -527,6 +558,12 @@ local function changed()
   if G.s then G.refresh() end
  end)
 end
+local function applyNote(g,e,n)
+ if e.dc or e.jobs=="" or e.rev~=n.sign or (e.noteRev or 0)>=n.rev then return false end
+ if n.sender~=e.actor and e.direct and n.sender~=g.owner then return false end
+ e.noteRev,e.signupNote=n.rev,n.value~="" and n.value or nil
+ return true
+end
 local function receive(t,sender)
  local kind,id=t[1],t[2]
  local now=G.now()
@@ -599,6 +636,22 @@ local function receive(t,sender)
   g.finishedAt=at
   G.archive(g)
   G.flushStages()
+ elseif G.active(g) and kind=="N" and #t==6 then
+  local actor=t[3]
+  local sign,rev=number(t[4],1,now+300),number(t[5],1,now+300)
+  if not G.validName(actor) or actor==owner or G.s.alts[actor] or not sign or not rev
+    or not G.validSignupNote(t[6]) then return end
+  local e=g.signs[actor]
+  local n={id=id,actor=actor,sign=sign,rev=rev,value=t[6],sender=sender}
+  if not e or e.rev<sign then
+   -- Guild and direct copies may arrive in either order. Never create
+   -- a signup from a note. Bound the buffer to this guild session.
+   local pending=stats.earlyNotes
+   if #pending>=32 then table.remove(pending,1) end
+   pending[#pending+1]=n
+   return
+  end
+  if not applyNote(g,e,n) then return end
  elseif G.active(g) and kind=="S" and #t==8 then
   local actor=t[3]
   local rev,first=number(t[4],1,now+300),number(t[5],1,now+300)
@@ -614,6 +667,13 @@ local function receive(t,sender)
   if old and old.jobs~="" and t[7]=="" then G.queueSignup(g,old,true) end
   g.signs[actor]={actor=actor,rev=rev,first=first,name=t[6],jobs=t[7],dc=t[8]=="1",direct=sender==actor}
   if old and old.name==t[6] then g.signs[actor].level=old.level end
+  for i=#stats.earlyNotes,1,-1 do
+   local n=stats.earlyNotes[i]
+   if n.id==id and n.actor==actor and n.sign<=rev then
+    applyNote(g,g.signs[actor],n)
+    table.remove(stats.earlyNotes,i)
+   end
+  end
   if not old or old.jobs=="" then G.queueSignup(g,g.signs[actor]) end
  elseif G.active(g) and kind=="A" and (#t==5 or #t==6) then
   local sign,role=number(t[4],1,now+300),tonumber(t[5])
@@ -663,7 +723,7 @@ local function probeMessage(body,channel,sender)
  end
  return true
 end
-local packetNames={G=L.PACKET_RUN,S=L.SIGNUP,P=L.PACKET_STAGE,Q=L.PACKET_RETRY,H=L.PACKET_REPLY,A=L.ACCEPT,F=L.FINAL_ROSTER,D=L.PACKET_CREATE,R=L.PACKET_PENDING,T=L.PACKET_PROBE,B=L.PACKET_PONG}
+local packetNames={G=L.PACKET_RUN,S=L.SIGNUP,N=L.SIGNUP_NOTE,P=L.PACKET_STAGE,Q=L.PACKET_RETRY,H=L.PACKET_REPLY,A=L.ACCEPT,F=L.FINAL_ROSTER,D=L.PACKET_CREATE,R=L.PACKET_PENDING,T=L.PACKET_PROBE,B=L.PACKET_PONG}
 function G.receive(tag,body,channel,raw,senderError)
  if tag~=prefix or (channel~="GUILD" and channel~="WHISPER") or G.demo or not G.s then return end
  local sender,why=G.senderName(raw)
@@ -688,7 +748,7 @@ function G.receive(tag,body,channel,raw,senderError)
  if body:sub(1,2)=="H~" and not version then return end
  local probe=probeMessage(body,channel,sender)
  if direct then
-  if not probe and ((stats.links[sender] or 0)<=G.now() or (not version and not body:match("^[GFSAP]~"))) then return end
+  if not probe and ((stats.links[sender] or 0)<=G.now() or (not version and not body:match("^[GFSANP]~"))) then return end
   stats.whispers=stats.whispers+1
  elseif probe or body=="?" or version or body:match("^G~") then
   stats.guildSeen[sender]=G.now()

@@ -29,7 +29,7 @@ function U.dungeonPicker(host)
  W.image(button,324,6,17,17,"down"):SetVertexColor(unpack(S.muted))
  function button:refresh()
   local item=G.options[host.state.d]
-  self.label:SetText(item and item.label or W.labels.choose)
+  U.dungeonTitle(self.label,item and item.label or W.labels.choose,314,14)
  end
  function button:refreshLevel()
   if menu and menu:IsShown() and menu.level~=G.levelFor(host.state.leader) then menu:update() end

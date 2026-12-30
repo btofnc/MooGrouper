@@ -318,7 +318,7 @@ end
 -- Manual job selection is shared. The all-jobs shortcut requires Plus.
 function U.signup(g)
  cover()
- local f=dialog("Signup",L.JOIN_GROUP,342,function(p)
+ local f=dialog("Signup",L.JOIN_GROUP,404,function(p)
   p.summary=text(p,18,47,446,30,"",15,S.blue)
   p.character=choice(p,82,L.PLAY_AS,altList,"name")
   p.range=text(p,173,5,260,32,"",14,S.gold,"RIGHT")
@@ -335,7 +335,11 @@ function U.signup(g)
   p.policy=text(p,18,132,110,30,"",15,S.gold)
   p.rule=text(p,116,132,229,30,"",14,S.muted)
   p.status=text(p,18,235,446,27,"",14,S.blue)
-  p.note=U.noteBlock(p,18,269,446)
+  text(p,18,264,123,24,L.SIGNUP_NOTE,14,S.gold)
+  text(p,141,264,323,24,L.SIGNUP_NOTE_HINT:format(G.signupNoteLimit),13,S.muted,"RIGHT")
+  p.signupNote=W.input(p,18,291,446,30)
+  p.signupNote:SetMaxLetters(G.signupNoteLimit)
+  p.note=U.noteBlock(p,18,331,446)
   p.roles={}
   local function refresh()
    local s=p.state
@@ -395,7 +399,7 @@ function U.signup(g)
    p.roles[i]=b
   end
   W.bind(p,refresh)
-  p.cancel=button(p,18,296,115,32,L.CANCEL_SIGNUP,function()
+  p.cancel=button(p,18,358,115,32,L.CANCEL_SIGNUP,function()
    local s=p.state
    p:Hide()
    U.cancelSignup(s.group,s.entry)
@@ -403,7 +407,7 @@ function U.signup(g)
   p.submit,p.dismiss=action(p,L.CONFIRM_JOIN,function(s)
    if G.s.groups[s.group.id]~=s.group or s.review~=s.group.review then return done(p,L.RUN_CHANGED) end
    if s.jobs=="" then return done(p,s.review and L.ROLE_REQUIRED or L.PICK_ONE) end
-   done(p,G.submit(s.group,s.name,s.jobs))
+   done(p,G.submit(s.group,s.name,s.jobs,p.signupNote:GetText()))
   end)
  end)
  local e=G.ownEntry(g)
@@ -414,13 +418,14 @@ function U.signup(g)
  end
  local legacy=not g.review and #s.jobs>1
  if legacy then s.jobs="" end
- local height=f.note:display(g.note) and 428 or 342
+ local height=f.note:display(g.note) and 490 or 404
  f:SetHeight(height)
  W.place(f.err,f,18,height-76,450,27)
  W.place(f.cancel,f,18,height-46,115,32)
  W.place(f.dismiss,f,237,height-46,102,32)
  W.place(f.submit,f,348,height-46,116,32)
  show(f,s)
+ f.signupNote:SetText(e and e.signupNote or "")
  f.summary:SetText(G.dungeons[g.d][1].."  ·  "..(g.at==0 and L.IMMEDIATE or G.format(g.at)).."  #"..g.code)
  f.cancel:SetShown(e~=nil)
  if legacy then f.err:SetText(L.SINGLE_NOW) end
@@ -484,6 +489,16 @@ function U.manage(g)
  if not G.feature("B12") then return U.basicManage(g) end
  return G.runPlus("team", {G,U,cover,dialog,text,button,done,show,S}, g)
 end
+function U.refreshApprovalNote()
+ local f=panels.Approval
+ if not f or not f:IsShown() then return end
+ local height=f.signupNote:display(f.state.sign.signupNote or "") and 330 or 252
+ if f:GetHeight()==height then return end
+ f:SetHeight(height)
+ W.place(f.err,f,18,height-76,450,27)
+ W.place(f.dismiss,f,237,height-46,102,32)
+ W.place(f.apply,f,348,height-46,116,32)
+end
 function U.approve(g,e)
  if not G.active(g) or g.owner~=G.me or G.s.groups[g.id]~=g then return G.say(L.USE_OWNER) end
  local sign=g.signs[e.actor]
@@ -492,6 +507,7 @@ function U.approve(g,e)
  local f=dialog("Approval",L.REVIEW_SIGNUP,252,function(p)
   p.info=text(p,20,50,444,25,"",15,S.blue)
   p.detail=text(p,20,78,444,25,"",13,S.muted)
+  p.signupNote=U.noteBlock(p,20,165,442,L.SIGNUP_NOTE,"book")
   text(p,20,119,112,32,L.ASSIGN_ROLE)
   p.choices={}
   for i=1,3 do
@@ -506,7 +522,7 @@ function U.approve(g,e)
     for j,b in ipairs(p.choices) do b:highlight(index==j) end
    end)
   end
-  p.apply=action(p,L.ACCEPT,function(s)
+  p.apply,p.dismiss=action(p,L.ACCEPT,function(s)
    if not s.role then return done(p,L.PICK_OPEN) end
    done(p,G.accept(s.g,s.e.actor,s.role,s.sign))
   end)
@@ -521,6 +537,7 @@ function U.approve(g,e)
   end
  end
  show(f,s)
+ U.refreshApprovalNote()
  f.title:SetText(e.role and L.CHANGE_ROLE or L.REVIEW_SIGNUP)
  f.info:SetText((G.demo and G.short(e.name) or G.gameName(e.name)).."  "..G.levelText(e.name,e.level).."   ·   "..(e.role and L.CURRENTLY..G.roles[e.role] or L.APPLIED_FOR..G.roleText(e.jobs)))
  f.detail:SetText(e.role and (g.review and L.REASSIGN_REVIEW

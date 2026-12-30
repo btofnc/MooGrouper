@@ -1,7 +1,7 @@
 local _, G = ...
 local L=G.L
 -- Identify the Lua actually loaded after /reload. Tests verify the TOC matches.
-G.version="0.7.0"
+G.version="0.7.1"
 -- Local development builds never advertise a release to other clients.
 G.testBuild=false
 G.roles = {L.TANK,L.HEALER,L.DPS}
@@ -79,6 +79,26 @@ function G.levelText(name,fallback)
 end
 -- Validate ASCII delimiters bytewise without classifying UTF-8 bytes by locale.
 function G.safe(s) return type(s)=="string" and not s:find("[|~%z\1-\31\127]") end
+-- Count UTF-8 characters, not bytes. Reject incomplete or invalid sequences
+-- before displaying another client's text in an edit box or tooltip.
+G.signupNoteLimit=30
+function G.validSignupNote(s)
+ if not G.safe(s) or #s>4*G.signupNoteLimit then return false end
+ local i,n=1,0
+ while i<=#s do
+  local a,b=s:byte(i,i+1)
+  local bytes=a<128 and 1 or a<194 and 0 or a<224 and 2 or a<240 and 3 or a<=244 and 4 or 0
+  if bytes==0 or i+bytes-1>#s then return false end
+  for j=i+1,i+bytes-1 do
+   local c=s:byte(j)
+   if c<128 or c>191 then return false end
+  end
+  if (a==224 and b<160) or (a==237 and b>=160) or (a==240 and b<144) or (a==244 and b>=144) then return false end
+  i,n=i+bytes,n+1
+  if n>G.signupNoteLimit then return false end
+ end
+ return true
+end
 function G.validName(s)
  return G.safe(s) and #s>0 and #s<=64 and not s:find("[ ,:;!#/@]") and not s:match("^%-")
 end
@@ -146,7 +166,7 @@ function G.roster(g)
   local a=g.approvals[e.actor]
   local approved=a and a.sign==e.rev and a.role or nil
   local pending=(g.review or e.dc) and not approved
-  local row={actor=e.actor,name=e.name,jobs=e.jobs,dc=e.dc,pending=pending,level=e.level}
+  local row={actor=e.actor,name=e.name,jobs=e.jobs,dc=e.dc,pending=pending,level=e.level,signupNote=e.signupNote}
   if not pending and not seen[e.name] and not (g.live and G.busy(e,g)) then
    local order=approved and tostring(approved) or e.jobs
    for j in order:gmatch(".") do
@@ -275,7 +295,17 @@ function G.clean()
   local invalid=type(g)~="table" or type(g.created)~="number" or type(g.at)~="number" or type(g.extra)~="number"
     or type(g.signs)~="table" or type(g.approvals)~="table" or type(g.cap)~="string"
     or g.id~=k or not g.code or type(g.rev)~="number" or G.check(g)
-  if not invalid and not G.s.history[k] and not G.active(g) then G.archive(g) end
+  if not invalid then
+   for _,e in pairs(g.signs) do
+    if type(e)=="table" and (e.noteRev~=nil or e.signupNote~=nil) then
+     if type(e.noteRev)~="number" or e.noteRev<1 or e.noteRev>now+300 or e.noteRev~=math.floor(e.noteRev)
+       or e.jobs=="" or e.dc or (e.signupNote~=nil and not G.validSignupNote(e.signupNote)) then
+      e.noteRev,e.signupNote=nil,nil
+     end
+    end
+   end
+   if not G.s.history[k] and not G.active(g) then G.archive(g) end
+  end
   if invalid or G.expiry(g)<now-86400 or (g.closed and g.rev<=now-retention) then
    G.s.groups[k]=nil
    G.s.alerts[k]=nil
